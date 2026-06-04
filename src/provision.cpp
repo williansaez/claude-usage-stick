@@ -2,16 +2,33 @@
 #include "crypto.h"
 #include "ui.h"
 #include "config.h"
+#include "api.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
+#include <time.h>
 
 static WebServer  webServer(80);
 static DNSServer  dnsServer;
 static Preferences prefs;
 static const byte DNS_PORT = 53;
+
+// ── Token test ───────────────────────────────────────────
+// The browser can't reach the Anthropic API itself (it's on the device's AP,
+// with no internet, and the API blocks browser CORS). So /test hands the
+// credentials to the device, which connects to the real WiFi (AP_STA) and
+// probes the API. Connecting STA can briefly move the AP to the router's
+// channel and drop the browser, so the test runs asynchronously and the
+// browser polls /teststatus until a result is ready.
+enum TestState { TEST_IDLE, TEST_PENDING, TEST_RUNNING, TEST_OK, TEST_FAIL };
+static volatile TestState testState = TEST_IDLE;
+static char   testMsg[80] = "";
+static String testSsid, testPass, testToken;
+// AP name/pass kept so the test can redraw the setup screen when it finishes.
+static char   apNameSaved[24] = "";
+static char   apPassSaved[16] = "";
 
 static const char SETUP_HTML[] PROGMEM = R"rawhtml(<!DOCTYPE html>
 <html lang="en">
@@ -43,6 +60,7 @@ static const char SETUP_HTML[] PROGMEM = R"rawhtml(<!DOCTYPE html>
          background:var(--accent);color:var(--bg);font-weight:700;font-size:1em;cursor:pointer}
   button:active{opacity:.8}
   button:disabled{opacity:.5;cursor:wait}
+  .test-btn{background:transparent;border:1px solid var(--accent);color:var(--accent)}
   #status{margin-top:8px;font-size:.9em;text-align:center;min-height:1.2em}
   .ok{color:#4f4} .err{color:var(--red)}
   .divider{border-top:1px solid var(--border);margin:12px 0 10px}
@@ -80,9 +98,9 @@ static const char SETUP_HTML[] PROGMEM = R"rawhtml(<!DOCTYPE html>
     <div class="field">
       <label for="pin">Encryption PIN</label>
       <input id="pin" name="pin" type="password" required class="pin-input"
-             pattern="\d{4,8}" minlength="4" maxlength="8" inputmode="numeric"
+             pattern="\d{4}" minlength="4" maxlength="4" inputmode="numeric"
              autocomplete="off" placeholder="····">
-      <div class="hint">4-8 digits. You'll enter this on device buttons at each boot.</div>
+      <div class="hint">Exactly 4 digits. You'll enter this on the device at each boot.</div>
       <div class="warn">PIN is never stored anywhere. Forget it = factory reset.</div>
     </div>
 
@@ -115,12 +133,36 @@ static const char SETUP_HTML[] PROGMEM = R"rawhtml(<!DOCTYPE html>
              placeholder="Claude Monitor" autocomplete="off">
     </div>
 
+    <button type="button" id="testbtn" class="test-btn">Test token</button>
     <button type="submit" id="btn">Save & Reboot Device</button>
     <div id="status"></div>
   </form>
 </div>
 
 <script>
+document.getElementById('testbtn').addEventListener('click',async()=>{
+  const tb=document.getElementById('testbtn'),st=document.getElementById('status'),f=document.getElementById('f');
+  if(!f.ssid.value||!f.token.value){st.className='err';st.textContent='Enter SSID and token first.';return;}
+  tb.disabled=true;st.className='';st.textContent='Testing... result also shows on the device screen.';
+  try{
+    await fetch('/test',{method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({ssid:f.ssid.value,wifipass:f.wifipass.value,token:f.token.value})});
+  }catch(x){}
+  let tries=0;
+  const poll=async()=>{
+    tries++;
+    try{
+      const r=await fetch('/teststatus',{cache:'no-store'});
+      const j=await r.json();
+      if(j.state==='ok'){st.className='ok';st.textContent='✓ '+j.msg;tb.disabled=false;return;}
+      if(j.state==='fail'){st.className='err';st.textContent='✗ '+j.msg;tb.disabled=false;return;}
+    }catch(e){}
+    if(tries>40){st.className='err';st.textContent='See the result on the device screen. Reconnect to the setup WiFi to continue.';tb.disabled=false;return;}
+    setTimeout(poll,1500);
+  };
+  setTimeout(poll,2000);
+});
 document.getElementById('f').addEventListener('submit',async(e)=>{
   e.preventDefault();
   const btn=document.getElementById('btn'),st=document.getElementById('status');
@@ -150,8 +192,8 @@ static void handleProvision() {
     String brightStr  = webServer.arg("brightness");
     String nameStr    = webServer.arg("device_name");
 
-    if (ssid.isEmpty() || token.isEmpty() || pin.length() < 4) {
-        webServer.send(400, "text/plain", "Missing required fields.");
+    if (ssid.isEmpty() || token.isEmpty() || pin.length() != 4) {
+        webServer.send(400, "text/plain", "SSID, token and a 4-digit PIN are required.");
         return;
     }
 
@@ -185,7 +227,93 @@ static void handleNotFound() {
     webServer.send(302, "text/plain", "");
 }
 
+// POST /test — stash credentials and request a probe; the actual connect runs
+// in the portal loop so this responds before any channel hop drops the client.
+static void handleTest() {
+    testSsid  = webServer.arg("ssid");
+    testPass  = webServer.arg("wifipass");
+    testToken = webServer.arg("token");
+
+    if (testSsid.isEmpty() || testToken.isEmpty()) {
+        webServer.send(400, "text/plain", "SSID and token are required to test.");
+        return;
+    }
+
+    strlcpy(testMsg, "Connecting and probing API...", sizeof(testMsg));
+    testState = TEST_PENDING;
+    webServer.send(200, "text/plain", "testing");
+}
+
+// GET /teststatus — current probe result as JSON for the browser to poll.
+static void handleTestStatus() {
+    const char* s;
+    switch (testState) {
+        case TEST_PENDING:
+        case TEST_RUNNING: s = "testing"; break;
+        case TEST_OK:      s = "ok";      break;
+        case TEST_FAIL:    s = "fail";    break;
+        default:           s = "idle";    break;
+    }
+    String json = String("{\"state\":\"") + s + "\",\"msg\":\"" + testMsg + "\"}";
+    webServer.send(200, "application/json", json);
+}
+
+// Blocking probe: join the real WiFi, sync time (TLS needs a valid clock),
+// then reuse fetchUsage() as the token check. Runs from the portal loop.
+static void runTokenTest() {
+    // The single radio means joining the WiFi can drop the setup AP and the
+    // browser with it, so the result is also shown on the device screen — it's
+    // the reliable channel even when the web page never gets the poll response.
+    uiBootProgress(40, "Testing token...");
+
+    WiFi.mode(WIFI_AP_STA);                 // keep the setup AP up while we join
+    WiFi.begin(testSsid.c_str(), testPass.c_str());
+
+    int ticks = 0;
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(250);
+        if (++ticks > WIFI_CONNECT_TIMEOUT_S * 4) {
+            strlcpy(testMsg, "WiFi connect failed (check SSID/password)", sizeof(testMsg));
+            testState = TEST_FAIL;
+            uiError("TOKEN TEST", "WiFi connect failed");
+            delay(3000);
+            uiSetupScreen(apNameSaved, apPassSaved);
+            return;
+        }
+    }
+
+    uiBootProgress(70, "Probing API...");
+
+    // api.anthropic.com cert validation fails without a real clock.
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+    struct tm t;
+    getLocalTime(&t, 5000);
+
+    UsageData u;
+    if (fetchUsage(testToken.c_str(), u)) {
+        snprintf(testMsg, sizeof(testMsg), "Token OK - 5H %.0f%% / 7D %.0f%%", u.h5, u.d7);
+        testState = TEST_OK;
+        char scr[24];
+        snprintf(scr, sizeof(scr), "OK 5H%.0f%% 7D%.0f%%", u.h5, u.d7);
+        uiBootProgress(100, scr);
+    } else if (strcmp(u.error, "auth_failed") == 0) {
+        strlcpy(testMsg, "Invalid token (401 from API)", sizeof(testMsg));
+        testState = TEST_FAIL;
+        uiError("TOKEN INVALID", "401 from API");
+    } else {
+        snprintf(testMsg, sizeof(testMsg), "API error: %s", u.error);
+        testState = TEST_FAIL;
+        uiError("TOKEN TEST", u.error);
+    }
+
+    delay(3000);
+    uiSetupScreen(apNameSaved, apPassSaved);
+}
+
 void runProvisioningPortal(const char* apName, const char* apPass) {
+    strlcpy(apNameSaved, apName, sizeof(apNameSaved));
+    strlcpy(apPassSaved, apPass, sizeof(apPassSaved));
+
     WiFi.mode(WIFI_AP);
     WiFi.softAP(apName, apPass);
     delay(100);
@@ -194,6 +322,8 @@ void runProvisioningPortal(const char* apName, const char* apPass) {
 
     webServer.on("/", HTTP_GET, handleRoot);
     webServer.on("/provision", HTTP_POST, handleProvision);
+    webServer.on("/test", HTTP_POST, handleTest);
+    webServer.on("/teststatus", HTTP_GET, handleTestStatus);
     webServer.onNotFound(handleNotFound);
     webServer.begin();
 
@@ -202,6 +332,10 @@ void runProvisioningPortal(const char* apName, const char* apPass) {
     while (true) {
         dnsServer.processNextRequest();
         webServer.handleClient();
+        if (testState == TEST_PENDING) {
+            testState = TEST_RUNNING;       // blocks the loop until the probe ends
+            runTokenTest();
+        }
         delay(2);
     }
 }

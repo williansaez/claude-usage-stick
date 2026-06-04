@@ -2,9 +2,16 @@
  * Claude Code Usage Monitor — Standalone WiFi
  * Supports: M5StickC Plus, M5StickC Plus2, LilyGo T-Display S3, ESP32-C3-OLED
  *
- * Button A: cycle digit (PIN) / cycle brightness (dashboard)
+ * Button A: cycle digit (PIN) / tap = brightness, hold 5s = factory reset (dashboard)
  * Button B: confirm digit (PIN) / force refresh (dashboard)
  * A+B held on boot: factory reset → wipe NVS → re-enter setup
+ *
+ * Factory reset from the dashboard: hold Button A (G0) ~5s; an on-screen
+ * countdown confirms before wiping NVS and rebooting into the web setup.
+ *
+ * Cardputer (has a keyboard): type the PIN digits directly (Backspace to undo);
+ * on the dashboard press 'r' to refresh and 'b' to cycle brightness. A tap on
+ * G0 cycles brightness, holding G0 ~5s factory-resets. A+B on boot also resets.
  *
  * ESP32-C3-OLED wiring (both buttons external, active-LOW to GND):
  *   Button A → GPIO 3     Button B → GPIO 7
@@ -29,18 +36,36 @@ static int         pollMs     = DEFAULT_POLL_SEC * 1000;
 static uint8_t     brightness = DEFAULT_BRIGHTNESS;
 
 // ── PIN Entry (blocks until 4 digits confirmed) ────────
+// Keyboard boards (Cardputer): type the 4 digits directly, Backspace to undo.
+// Button boards: A cycles the active digit 0-9, B confirms and advances.
 static void enterPin(char* pinOut, int maxLen) {
     int digits[4] = {0, 0, 0, 0};
     int pos = 0;
 
+    uiPinScreen(pos, digits);
     while (pos < 4) {
-        uiPinScreen(pos, digits);
-        while (true) {
-            halUpdate();
-            if (halBtnAWasPressed()) { digits[pos] = (digits[pos] + 1) % 10; break; }
-            if (halBtnBWasPressed()) { pos++; break; }
-            delay(20);
+        halUpdate();
+
+        if (halHasKeyboard()) {
+            char c = halGetKey();
+            if (c >= '0' && c <= '9') {
+                digits[pos++] = c - '0';
+                uiPinScreen(pos, digits);
+            } else if (c == '\b' && pos > 0) {
+                digits[--pos] = 0;
+                uiPinScreen(pos, digits);
+            }
+        } else {
+            if (halBtnAWasPressed()) {
+                digits[pos] = (digits[pos] + 1) % 10;
+                uiPinScreen(pos, digits);
+            }
+            if (halBtnBWasPressed()) {
+                pos++;
+                if (pos < 4) uiPinScreen(pos, digits);
+            }
         }
+        delay(20);
     }
     snprintf(pinOut, maxLen, "%d%d%d%d", digits[0], digits[1], digits[2], digits[3]);
 }
@@ -199,21 +224,70 @@ void setup() {
     refresh();
 }
 
+// ── Brightness cycle ───────────────────────────────────
+static void cycleBrightness() {
+#ifdef BOARD_ESP32C3_OLED
+    brightness = (brightness + 1) % 2; // on/off only — contrast change imperceptible
+#else
+    brightness = (brightness + 1) % 4;
+#endif
+    halSetBrightness(brightness);
+}
+
+// ── Button A: tap = brightness, long-hold = factory reset ──
+// A short tap cycles brightness. Holding G0 shows a countdown and, if held to
+// the end, wipes NVS and reboots into the web setup — a clear on-device reset
+// that doesn't collide with the keyboard's brightness/refresh keys. Works on
+// every board since it only uses Button A.
+static void handleButtonA() {
+    const unsigned long CONFIRM_MS = 2000;   // hold this long → reset countdown
+    const unsigned long WIPE_MS    = 5000;   // hold this long → wipe
+    unsigned long t0 = millis();
+    bool confirming = false;
+
+    while (halBtnAIsPressed()) {
+        halUpdate();
+        unsigned long held = millis() - t0;
+
+        if (held >= WIPE_MS) {
+            uiError("WIPING...", "Rebooting to setup");
+            prefs.begin(NVS_NAMESPACE, false);
+            prefs.clear();
+            prefs.end();
+            delay(1500);
+            ESP.restart();                   // does not return
+        }
+        if (held >= CONFIRM_MS) {
+            confirming = true;
+            int secs = (int)((WIPE_MS - held + 999) / 1000);
+            char d[24];
+            snprintf(d, sizeof(d), "Keep holding %ds", secs);
+            uiError("FACTORY RESET?", d);
+        }
+        delay(30);
+    }
+
+    if (confirming) {
+        uiDashboard(usage, lastFetch, WiFi.RSSI(), halBatPercent());  // canceled
+    } else {
+        cycleBrightness();                   // it was a tap
+    }
+}
+
 // ── Loop ───────────────────────────────────────────────
 void loop() {
     halUpdate();
 
-    if (halBtnAWasPressed()) {
-#ifdef BOARD_ESP32C3_OLED
-        brightness = (brightness + 1) % 2; // on/off only — contrast change imperceptible
-#else
-        brightness = (brightness + 1) % 4;
-#endif
-        halSetBrightness(brightness);
-    }
-
-    if (halBtnBWasPressed()) {
-        refresh();
+    if (halHasKeyboard()) {
+        // Keyboard boards: explicit shortcuts so a stray key doesn't fire an
+        // action. G0 (Button A) cycles brightness on a tap, resets on a hold.
+        char c = halGetKey();
+        if (c == 'r' || c == 'R' || c == '\n') refresh();
+        else if (c == 'b' || c == 'B')         cycleBrightness();
+        if (halBtnAWasPressed())               handleButtonA();
+    } else {
+        if (halBtnAWasPressed()) handleButtonA();
+        if (halBtnBWasPressed()) refresh();
     }
 
     if (millis() - lastFetch >= (unsigned long)pollMs) {

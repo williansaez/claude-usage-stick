@@ -1,4 +1,5 @@
 #include "hal.h"
+#include "config.h"
 #include <Arduino.h>
 
 #ifdef BOARD_ESP32C3_OLED
@@ -344,6 +345,69 @@ void halFlush() {}
 
 void halClear(uint16_t color) { lcd.fillScreen(color); }
 
+#elif defined(BOARD_CARDPUTER)
+
+// M5Stack Cardputer (StampS3). Display + power are driven through M5Unified
+// (M5.Display / M5.Power), which M5Cardputer.begin() initialises. The board has
+// one physical button — the G0 key under the screen, exposed as M5.BtnA — plus
+// the 56-key keyboard, which is the primary input here:
+//   • Keyboard       → type the PIN directly; r = refresh, b = brightness
+//   • Button A (G0)  → cycle brightness (physical fallback)
+//   • Button B       → mapped to "any key pressed" for shared button code
+//   • Factory reset  → hold G0 and any key together for 2 s
+static bool prevKey = false, tapKey = false;
+static char lastChar = 0;                  // newest typed char since halUpdate()
+
+void halInit() {
+    auto cfg = M5.config();
+    M5Cardputer.begin(cfg, true);          // true = enable keyboard
+    M5.Display.setRotation(SCREEN_ROT);
+    M5.Display.setBrightness(160);
+}
+
+void halUpdate() {
+    M5Cardputer.update();                  // also updates M5.BtnA
+    bool k = M5Cardputer.Keyboard.isPressed();
+    tapKey = (k && !prevKey);
+
+    // Capture a freshly typed character on the rising edge of a keypress.
+    // isChange() filters out the held-down repeats so each press yields one char.
+    if (M5Cardputer.Keyboard.isChange() && k) {
+        Keyboard_Class::KeysState st = M5Cardputer.Keyboard.keysState();
+        if (st.del)                 lastChar = '\b';
+        else if (st.enter)          lastChar = '\n';
+        else if (!st.word.empty())  lastChar = st.word.front();
+    }
+    prevKey = k;
+}
+
+bool halBtnAWasPressed() { return M5.BtnA.wasPressed(); }
+bool halBtnBWasPressed() { bool r = tapKey; tapKey = false; return r; }
+bool halBtnAIsPressed()  { return M5.BtnA.isPressed(); }
+bool halBtnBIsPressed()  { return M5Cardputer.Keyboard.isPressed(); }
+
+bool halHasKeyboard()    { return true; }
+char halGetKey()         { char c = lastChar; lastChar = 0; return c; }
+
+int halBatPercent() {
+    int pct = M5.Power.getBatteryLevel();
+    if (pct >= 0 && pct <= 100) {
+        return pct;
+    }
+    const int mv = M5.Power.getBatteryVoltage();
+    const float v = mv / 1000.0f;
+    return constrain((int)((v - 3.3f) / 0.85f * 100), 0, 100);
+}
+
+void halSetBrightness(uint8_t level) {
+    static const uint8_t vals[] = {0, 64, 160, 255};
+    M5.Display.setBrightness(vals[level]);
+}
+
+void halFlush() {}
+
+void halClear(uint16_t color) { lcd.fillScreen(color); }
+
 #else // M5StickC Plus
 
 void halInit() {
@@ -373,4 +437,12 @@ void halFlush() {}
 
 void halClear(uint16_t color) { lcd.fillScreen(color); }
 
+#endif
+
+// Keyboard fallback for every board except the Cardputer (which provides its
+// own real implementation above). hal.cpp compiles exactly one board block, so
+// these definitions only take effect when that block is not the Cardputer.
+#ifndef BOARD_CARDPUTER
+bool halHasKeyboard() { return false; }
+char halGetKey()      { return 0; }
 #endif

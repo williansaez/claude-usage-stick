@@ -317,6 +317,29 @@ static void drawBar(int x, int y, int w, int h, float pct, const char* label) {
     if (fw > 0) lcd.fillRect(x, by, fw, h, barColor(pct));
 }
 
+// Pick the battery colour for a charge level: red low, orange mid, green ok.
+static uint16_t batColor(int pct) {
+    if (pct < 0)   return C_DIM;   // board has no battery gauge
+    if (pct <= 15) return C_CRIT;
+    if (pct <= 40) return C_WARN;
+    return C_OK;
+}
+
+// Color-coded battery glyph: outlined body + positive-terminal nub, with the
+// inner bar filled proportionally to the charge. batPct < 0 draws an empty cell.
+static void drawBattery(int x, int y, int batPct) {
+    int bw = SX(22), bh = SY(11);
+    uint16_t col = batColor(batPct);
+
+    lcd.drawRect(x, y, bw, bh, col);                          // body
+    lcd.fillRect(x + bw, y + SY(3), SX(2), bh - SY(6), col);  // nub
+    if (batPct > 0) {
+        int innerW = bw - SX(4);
+        int fw = constrain((int)(innerW * batPct / 100.0f), 0, innerW);
+        lcd.fillRect(x + SX(2), y + SY(2), fw, bh - SY(4), col);
+    }
+}
+
 void uiInit() {
     lcd.setRotation(SCREEN_ROT);
     halClear(C_BG);
@@ -421,6 +444,12 @@ void uiPinScreen(int pos, const int digits[4]) {
 
     lcd.setTextColor(C_DIM, C_BG);
     lcd.setTextSize(TS(1));
+#ifdef BOARD_CARDPUTER
+    lcd.setCursor(SX(20), SY(95));
+    lcd.print("Type 4-digit PIN");
+    lcd.setCursor(SX(148), SY(95));
+    lcd.print("[<-] backspace");
+#else
     lcd.setCursor(SX(20), SY(95));
 #ifdef BOARD_T8_S2
     // Single BOOT button: short tap cycles the digit, long press confirms.
@@ -435,6 +464,7 @@ void uiPinScreen(int pos, const int digits[4]) {
     lcd.print("[A] cycle digit");
     lcd.setCursor(SX(148), SY(95));
     lcd.print("[B] confirm");
+#endif
 
     lcd.setCursor(SX(35), SY(118));
     lcd.setTextColor(0x4A49, C_BG);
@@ -521,10 +551,16 @@ void uiDashboard(const UsageData& data, unsigned long lastFetchMs, int rssi, int
     lcd.setCursor(SCREEN_W / 2 + SX(10), SY(92));
     lcd.print(d7rst);
 
-    lcd.setTextColor(C_DIM, C_BG);
+    // Battery: color-coded gauge + percentage, bottom-right
+    char bbuf[8];
+    if (batPct >= 0) snprintf(bbuf, sizeof(bbuf), "%d%%", batPct);
+    else             strlcpy(bbuf, "USB", sizeof(bbuf));
+    int icoX = SCREEN_W - SX(26);
+    lcd.setTextColor(batColor(batPct), C_BG);
     lcd.setTextSize(TS(1));
-    lcd.setCursor(SCREEN_W - SX(48), SY(120));
-    lcd.printf("BAT %d%%", batPct);
+    lcd.setCursor(icoX - (int)strlen(bbuf) * TS(6) - SX(4), SY(120));
+    lcd.print(bbuf);
+    drawBattery(icoX, SY(119), batPct);
     halFlush();
 }
 

@@ -25,6 +25,9 @@
 #elif defined(BOARD_M5STICK_C_PLUS2)
   #include <M5Unified.h>
   #define lcd M5.Display
+#elif defined(BOARD_CARDPUTER)
+  #include <M5Cardputer.h>
+  #define lcd M5.Display
 #else
   #include <M5StickCPlus.h>
   #ifdef lcd
@@ -39,6 +42,16 @@ bool halBtnAWasPressed();
 bool halBtnBWasPressed();
 bool halBtnAIsPressed();
 bool halBtnBIsPressed();
+
+// Keyboard input (Cardputer). On boards without a keyboard halHasKeyboard()
+// returns false and halGetKey() always returns 0, so callers can branch on
+// the capability and fall back to the A/B buttons.
+//
+// halGetKey() returns the next freshly-typed character since the last
+// halUpdate(), or 0 if none. Special keys are encoded as:
+//   '\n' = Enter,  '\b' = Backspace/Del.
+bool halHasKeyboard();
+char halGetKey();
 int  halBatPercent();
 void halSetBrightness(uint8_t level);
 void halFlush();

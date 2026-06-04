@@ -28,6 +28,7 @@
          background:var(--accent);color:var(--bg);font-weight:700;font-size:1em;cursor:pointer}
   button:active{opacity:.8}
   button:disabled{opacity:.5;cursor:wait}
+  .test-btn{background:transparent;border:1px solid var(--accent);color:var(--accent)}
   #status{margin-top:8px;font-size:.9em;text-align:center;min-height:1.2em}
   .ok{color:#4f4} .err{color:var(--red)}
   .divider{border-top:1px solid var(--border);margin:12px 0 10px}
@@ -65,9 +66,9 @@
     <div class="field">
       <label for="pin">Encryption PIN</label>
       <input id="pin" name="pin" type="password" required class="pin-input"
-             pattern="\d{4,8}" minlength="4" maxlength="8" inputmode="numeric"
+             pattern="\d{4}" minlength="4" maxlength="4" inputmode="numeric"
              autocomplete="off" placeholder="····">
-      <div class="hint">4-8 digits. You'll enter this on device buttons at each boot.</div>
+      <div class="hint">Exactly 4 digits. You'll enter this on the device at each boot.</div>
       <div class="warn">PIN is never stored anywhere. Forget it = factory reset.</div>
     </div>
 
@@ -100,12 +101,36 @@
              placeholder="Claude Monitor" autocomplete="off">
     </div>
 
+    <button type="button" id="testbtn" class="test-btn">Test token</button>
     <button type="submit" id="btn">Save & Reboot Device</button>
     <div id="status"></div>
   </form>
 </div>
 
 <script>
+document.getElementById('testbtn').addEventListener('click',async()=>{
+  const tb=document.getElementById('testbtn'),st=document.getElementById('status'),f=document.getElementById('f');
+  if(!f.ssid.value||!f.token.value){st.className='err';st.textContent='Enter SSID and token first.';return;}
+  tb.disabled=true;st.className='';st.textContent='Testing... result also shows on the device screen.';
+  try{
+    await fetch('/test',{method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({ssid:f.ssid.value,wifipass:f.wifipass.value,token:f.token.value})});
+  }catch(x){}
+  let tries=0;
+  const poll=async()=>{
+    tries++;
+    try{
+      const r=await fetch('/teststatus',{cache:'no-store'});
+      const j=await r.json();
+      if(j.state==='ok'){st.className='ok';st.textContent='✓ '+j.msg;tb.disabled=false;return;}
+      if(j.state==='fail'){st.className='err';st.textContent='✗ '+j.msg;tb.disabled=false;return;}
+    }catch(e){}
+    if(tries>40){st.className='err';st.textContent='See the result on the device screen. Reconnect to the setup WiFi to continue.';tb.disabled=false;return;}
+    setTimeout(poll,1500);
+  };
+  setTimeout(poll,2000);
+});
 document.getElementById('f').addEventListener('submit',async(e)=>{
   e.preventDefault();
   const btn=document.getElementById('btn'),st=document.getElementById('status');

@@ -5,6 +5,7 @@ A tiny standalone device that shows your [Claude Code](https://docs.anthropic.co
 Supports seven boards:
 - **M5StickC Plus** (ESP32-PICO, 240x135 LCD)
 - **M5StickC Plus2** (ESP32-PICO-V3-02, 240x135 LCD)
+- **M5Stack Cardputer** (StampS3 / ESP32-S3, 240x135 LCD, 56-key keyboard)
 - **LilyGo T-Display S3** (ESP32-S3, 320x170 LCD)
 - **LilyGo T8 ESP32-S2** (ESP32-S2, 1.14" 135x240 ST7789 LCD)
 - **LilyGo T-Display S3 AMOLED** 1.91" (ESP32-S3, 240x536 RM67162 AMOLED — H712/H713/H705/H681/H717)
@@ -21,14 +22,25 @@ Supports seven boards:
   <img src="docs/esp32-c3-oled.jpg" width="400" alt="ESP32-C3-OLED running Claude Usage Stick">
 </p>
 
+## What's new in this fork
+
+This fork adds full **M5Stack Cardputer** support plus a few cross-board quality-of-life improvements:
+
+- **Cardputer keyboard input** — type the unlock PIN directly on the 56-key keyboard (Backspace to correct), and use `r` (refresh) / `b` (brightness) shortcuts on the dashboard, instead of cycling each digit with a single button.
+- **Token test in setup** — a **Test token** button on the web setup page validates your OAuth token against the Anthropic API *before* saving. The verdict (✓ valid / ✗ 401) is shown both in the browser **and on the device screen**, so it still works when joining your WiFi briefly drops the setup AP.
+- **Graphical battery indicator** — the dashboard shows a color-coded battery gauge (green / orange / red) with the percentage, on every color-display board.
+- **On-device factory reset** — hold **Button A (G0)** for ~5 s on the dashboard to factory-reset, with an on-screen confirmation countdown. The classic "hold A+B on boot" still works too.
+- **PIN fixed at 4 digits** — the setup form now enforces exactly 4 digits, matching what the device reads (it previously allowed 4–8, which could lock you out).
+
 ## Features
 
 - **Live usage bars** for the 5-hour and 7-day rate-limit windows
 - **Reset countdowns** so you know when capacity frees up
 - **PIN-protected** — your OAuth token is AES-256-GCM encrypted on-device; the PIN is never stored
 - **Captive-portal setup** — connect your phone to the device's WiFi AP and configure everything in a browser
-- **Battery & signal info** shown on the dashboard
-- **Button controls** — cycle brightness (A), force refresh (B), factory reset (hold A+B on boot)
+- **Battery & signal info** shown on the dashboard, with a color-coded battery gauge
+- **Token validation** — test your OAuth token from the setup page before saving
+- **Controls** — tap A to cycle brightness, B to refresh; hold A ~5 s (or A+B on boot) for factory reset. On the Cardputer, type the PIN on the keyboard and use `r`/`b` shortcuts
 
 ## Hardware
 
@@ -43,7 +55,7 @@ Use one of these supported boards:
 | LilyGo T-Display S3 AMOLED (1.91") | ESP32-S3 | 1.91" 240x536 AMOLED | varies | ✅ | [aliexpress.com](https://s.click.aliexpress.com/e/_c3XNB9Hx) |
 | TTGO T-Display ESP32 | ESP32 | 1.14" 240x135 LCD | external (JST 1.25mm) | ✅ | [aliexpress.com](https://s.click.aliexpress.com/e/_c32HlGQ1) |
 | ESP32-C3-OLED | ESP32-C3 | 0.42" 72x40 OLED | external | ✅ | [aliexpress.com](https://s.click.aliexpress.com/e/_c3JMxywv) |
-| M5Stack StickS3 | — | — | — | 🚧 In progress | [aliexpress.com](https://s.click.aliexpress.com/e/_c3ZsWHBB) |
+| M5Stack Cardputer (StampS3) | ESP32-S3 | 1.14" 240x135 LCD | 120 mAh | ✅ | [aliexpress.com](https://s.click.aliexpress.com/e/_c3ZsWHBB) |
 
 > **T8 ESP32-S2 notes**
 >
@@ -116,6 +128,9 @@ pio run -e m5stick-cplus -t uploadfs
 pio run -e m5stick-cplus2 -t upload
 pio run -e m5stick-cplus2 -t uploadfs
 
+# M5Stack Cardputer (StampS3 + keyboard) — no uploadfs needed (setup page is built in)
+pio run -e cardputer -t upload
+
 # LilyGo T-Display S3 (regular LCD variant)
 pio run -e tdisplay-s3 -t upload
 pio run -e tdisplay-s3 -t uploadfs
@@ -151,22 +166,25 @@ pio run -e esp32c3-oled -t uploadfs
    - **LCD boards** — the password is shown on the device screen
    - **ESP32-C3-OLED** — a simple 8-digit password is shown on the OLED (`Pass:` line)
 3. Open `http://192.168.4.1` in a browser
-4. Fill in your WiFi credentials, OAuth token, and a 4–8 digit encryption PIN
-5. Hit **Save & Reboot** — the device encrypts the token, stores it, and connects to your WiFi
+4. Fill in your WiFi credentials, OAuth token, and a 4-digit encryption PIN
+5. *(Optional)* Hit **Test token** to verify your OAuth token against the Anthropic API — the verdict also shows on the device screen
+6. Hit **Save & Reboot** — the device encrypts the token, stores it, and connects to your WiFi
 
 ### Daily use
 
-On each boot, enter your PIN using the device buttons:
+On each boot, enter your PIN:
 
-- **Button A** — cycle the current digit (0–9)
-- **Button B** — confirm and move to the next digit
+- **Cardputer** — type the 4 digits on the keyboard; Backspace corrects the last one
+- **Other boards** — **Button A** cycles the current digit (0–9), **Button B** confirms and moves to the next
 
 Once unlocked, the dashboard appears and auto-refreshes.
 
-| Button | Dashboard action |
-| ------ | ---------------- |
-| A | Cycle screen brightness (off → dim → normal → bright); ESP32-C3-OLED: toggle on/off only |
+| Control | Dashboard action |
+| ------- | ---------------- |
+| Tap A | Cycle screen brightness (off → dim → normal → bright); ESP32-C3-OLED: toggle on/off only |
+| Hold A ~5 s | Factory reset, with an on-screen confirmation countdown |
 | B | Force an immediate refresh |
+| Cardputer `b` / `r` | Brightness / refresh from the keyboard |
 | A+B held on boot | Factory reset (wipes all stored data) |
 
 ## Project Structure

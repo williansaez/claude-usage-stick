@@ -31,6 +31,10 @@
   #define SCREEN_W              240
   #define SCREEN_H              135
   #define SCREEN_ROT            3
+#elif defined(BOARD_CARDPUTER)
+  #define SCREEN_W              240
+  #define SCREEN_H              135
+  #define SCREEN_ROT            1        // landscape, keyboard toward you
 #else
   #define SCREEN_W              240
   #define SCREEN_H              135
